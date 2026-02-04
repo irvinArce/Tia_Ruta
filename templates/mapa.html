@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>TiaRuta - Mapa Corregido</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <style>
+        body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+        #map { flex: 2; height: 100%; z-index: 0; }
+        .sidebar { flex: 1; height: 100%; overflow-y: auto; border-left: 1px solid #e5e7eb; }
+        
+        .spinner {
+            border: 3px solid rgba(255,255,255,.3);
+            border-radius: 50%;
+            border-top-color: #fff;
+            width: 18px;
+            height: 18px;
+            animation: spin 1s ease-in-out infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="flex flex-col md:flex-row bg-white font-sans">
+
+    <aside class="sidebar order-2 md:order-1 bg-gray-50 p-6 shadow-inner z-10">
+        <h2 class="text-2xl font-bold text-gray-800 mb-2">Mis Rutas</h2>
+        <p class="text-sm text-gray-500 mb-6 italic">Haz clic en el mapa para marcar un punto.</p>
+        <ul id="lista-puntos" class="space-y-3">
+            <li id="empty-state" class="text-gray-400 text-center py-10">No hay puntos guardados.</li>
+        </ul>
+    </aside>
+
+    <main class="relative order-1 md:order-2 flex-grow" style="flex: 2;">
+        <nav class="absolute top-4 left-4 z-[1000]">
+            <a href="/" class="bg-white/90 backdrop-blur px-4 py-2 rounded-lg shadow font-bold text-emerald-600 pointer-events-auto">← Inicio</a>
+        </nav>
+        <div id="map"></div>
+
+        <div id="toast" class="hidden absolute bottom-10 left-1/2 -translate-x-1/2 z-[2000] bg-gray-900 text-white px-6 py-3 rounded-full shadow-2xl items-center gap-3">
+            <div id="toast-spinner" class="spinner"></div>
+            <span id="toast-text">Procesando...</span>
+        </div>
+    </main>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // 1. Inicialización
+        var map = L.map('map', { zoomControl: false }).setView([32.5149, -117.0382], 13);
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png').addTo(map);
+        L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+        let tempMarker = null;
+        let savedMarkers = [];
+
+        // 2. Interacción de clic
+        map.on('click', function(e) {
+            const lat = e.latlng.lat;
+            const lng = e.latlng.lng;
+
+            if (tempMarker) map.removeLayer(tempMarker);
+
+            tempMarker = L.marker([lat, lng], { opacity: 0.7 }).addTo(map);
+            
+            // Usamos un ID temporal para el botón y evitamos problemas de parámetros en el HTML
+            const popupDiv = document.createElement('div');
+            popupDiv.className = "text-center p-2";
+            popupDiv.innerHTML = `
+                <p class="font-bold mb-2">¿Guardar punto?</p>
+                <button id="btn-confirm" class="bg-emerald-500 text-white px-4 py-1 rounded-full text-sm font-bold">Confirmar</button>
+                <button id="btn-cancel" class="block w-full text-gray-400 text-xs mt-2">Cancelar</button>
+            `;
+
+            // Escuchadores de eventos directos en el DOM para mayor fiabilidad
+            tempMarker.bindPopup(popupDiv).openPopup();
+
+            popupDiv.querySelector('#btn-confirm').onclick = function() {
+                saveData(lat, lng);
+            };
+            popupDiv.querySelector('#btn-cancel').onclick = function() {
+                map.removeLayer(tempMarker);
+                tempMarker = null;
+            };
+        });
+
+        // 3. Guardar Datos
+        function saveData(lat, lng) {
+            const toast = document.getElementById('toast');
+            toast.classList.remove('hidden');
+            toast.classList.add('flex');
+
+            fetch('/guardar_punto', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ latitude: lat, longitude: lng })
+            })
+            .then(res => res.json())
+            .then(data => {
+                toast.classList.add('hidden');
+                
+                // Configurar marcador guardado
+                const marker = tempMarker;
+                marker.setOpacity(1);
+                marker._icon.style.filter = "hue-rotate(150deg)";
+                
+                const id = Date.now();
+                const detailDiv = document.createElement('div');
+                detailDiv.className = "text-center p-1";
+                detailDiv.innerHTML = `
+                    <p class="font-bold text-emerald-700">Guardado</p>
+                    <button class="text-red-500 text-xs mt-2 underline font-bold">BORRAR</button>
+                `;
+                
+                detailDiv.querySelector('button').onclick = function() {
+                    deleteItem(id, lat, lng, marker);
+                };
+
+                marker.bindPopup(detailDiv);
+                savedMarkers.push({ id, lat, lng, marker });
+                addToSidebar(id, lat, lng);
+                
+                tempMarker = null; // Liberar para el próximo clic
+            })
+            .catch(() => {
+                toast.classList.add('hidden');
+                alert("Error al conectar con el servidor.");
+            });
+        }
+
+        // 4. Borrar e Interfaz
+        function deleteItem(id, lat, lng, marker) {
+            map.removeLayer(marker);
+            const li = document.getElementById(`li-${id}`);
+            if (li) li.remove();
+            savedMarkers = savedMarkers.filter(m => m.id !== id);
+            
+            if (savedMarkers.length === 0) {
+                document.getElementById('lista-puntos').innerHTML = '<li id="empty-state" class="text-gray-400 text-center py-10">No hay puntos guardados.</li>';
+            }
+        }
+
+        function addToSidebar(id, lat, lng) {
+            const lista = document.getElementById('lista-puntos');
+            const empty = document.getElementById('empty-state');
+            if (empty) empty.remove();
+
+            const li = document.createElement('li');
+            li.id = `li-${id}`;
+            li.className = "bg-white p-4 rounded-xl shadow-sm border-l-4 border-emerald-500 flex justify-between items-center hover:bg-emerald-50 cursor-pointer";
+            li.innerHTML = `
+                <div class="flex-grow">
+                    <p class="font-bold text-gray-800 text-sm italic">Punto Registrado</p>
+                    <p class="text-[10px] text-gray-400 font-mono">${lat.toFixed(4)}, ${lng.toFixed(4)}</p>
+                </div>
+            `;
+            
+            li.onclick = function() { map.flyTo([lat, lng], 16); };
+            lista.prepend(li);
+        }
+    </script>
+</body>
+</html>
